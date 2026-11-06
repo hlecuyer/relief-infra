@@ -37,6 +37,10 @@ cp inventory/group_vars/vps/local.example.yml inventory/group_vars/vps/local.yml
 cp inventory/group_vars/vps/vault.example.yml inventory/group_vars/vps/vault.yml
 .venv/bin/ansible-vault encrypt inventory/group_vars/vps/vault.yml
 
+# mot de passe du vault : à récupérer au coffre, jamais commité.
+# ansible.cfg le lit dans .vault_pass, et échoue tant qu'il manque.
+read -rs VAULT_PASS && printf '%s' "$VAULT_PASS" > .vault_pass && chmod 600 .vault_pass
+
 # vérifier
 .venv/bin/ansible vps -m ping
 .venv/bin/ansible-playbook playbooks/site.yml --check --diff
