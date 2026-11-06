@@ -1,0 +1,37 @@
+# MySQL 8 pour Ghost. Généré par Ansible.
+#
+# Base dédiée, aucun port publié sur l'hôte : MySQL n'écoute que sur le réseau
+# podman `relief`, donc seul le conteneur Ghost peut l'atteindre.
+[Unit]
+Description=MySQL 8 pour Ghost (RELIEF)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image={{ ghost_mysql_image }}
+ContainerName=ghost-mysql
+Network={{ ghost_network }}
+Volume={{ ghost_mysql_dir }}:/var/lib/mysql
+EnvironmentFile={{ ghost_env_dir }}/ghost-mysql.env
+# utf8mb4 partout : titres et auteurs de la newsletter contiennent des emoji.
+# Le défaut de MySQL 8 est déjà utf8mb4, on l'épingle explicitement.
+Environment=MYSQL_ROOT_HOST=%
+Environment=TZ=Europe/Paris
+# Options passées au serveur MySQL. Quadlet refuse « Command » (vérifié le
+# 28/10 : "unsupported key 'Command' in group 'Container'"), la clé est « Exec ».
+Exec=--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=100 --innodb-buffer-pool-size=256M
+HealthCmd=mysqladmin ping -h 127.0.0.1 --silent
+HealthInterval=30s
+HealthRetries=5
+HealthStartPeriod=60s
+HealthTimeout=10s
+# Pas d'auto-update : une montée de version majeure de MySQL casse la base.
+AutoUpdate=disabled
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+MemoryMax={{ ghost_mysql_memory_max }}
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,138 @@
+---
+# Sauvegarde restic vers Scaleway, plus le test de restauration.
+#
+# Le rôle dépose toujours les scripts et les unités : ils ne coûtent rien et
+# permettent de tester la chaîne sur un dépôt local. En revanche il n'écrit les
+# secrets et n'active le timer que si le bucket et les clés existent vraiment.
+# Un timer qui pointe vers un dépôt inexistant échoue chaque nuit dans le
+# silence ; ici, tant que les clés manquent, le rôle le dit à chaque passage.
+
+- name: Détecter si les secrets de sauvegarde sont réels
+  ansible.builtin.set_fact:
+    backup_secrets_ready: >-
+      {{
+        (vault_restic_password | default('')) | length > 0
+        and (vault_scaleway_access_key | default('')) | length > 0
+        and (vault_scaleway_secret_key | default('')) | length > 0
+        and 'a-changer' not in (vault_restic_password | default('a-changer'))
+        and 'a-changer' not in (vault_scaleway_access_key | default('a-changer'))
+        and 'a-changer' not in (vault_scaleway_secret_key | default('a-changer'))
+        and 'CHANGEME' not in (vault_restic_password | default('CHANGEME'))
+        and 'CHANGEME' not in (vault_scaleway_access_key | default('CHANGEME'))
+        and 'CHANGEME' not in (vault_scaleway_secret_key | default('CHANGEME'))
+      }}
+
+- name: Signaler que la sauvegarde n'est pas encore branchée
+  ansible.builtin.debug:
+    msg:
+      - "ATTENTION : secrets Scaleway absents ou en placeholder dans le vault."
+      - "Scripts et unités déposés, mais aucun timer activé : rien ne part vers le bucket."
+      - "Créer le bucket {{ restic_bucket }} ({{ restic_region }}), ses clés IAM, puis renseigner vault_scaleway_access_key, vault_scaleway_secret_key."
+  when: not backup_secrets_ready
+
+- name: Installer restic
+  ansible.builtin.apt:
+    name: restic
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Créer les répertoires de sauvegarde
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ backup_root }}", mode: "0700" }
+    - { path: "{{ backup_dump_dir }}", mode: "0700" }
+    - { path: "{{ restic_cache_dir }}", mode: "0700" }
+    - { path: /etc/relief, mode: "0750" }
+
+- name: Déposer la configuration msmtp des alertes
+  ansible.builtin.template:
+    src: msmtprc.j2
+    dest: /etc/msmtprc
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Déposer les secrets restic
+  ansible.builtin.template:
+    src: restic.env.j2
+    dest: "{{ restic_env_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: backup_secrets_ready
+
+- name: Déposer le script de sauvegarde
+  ansible.builtin.template:
+    src: relief-backup.sh.j2
+    dest: /usr/local/sbin/relief-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Déposer le script de test de restauration
+  ansible.builtin.template:
+    src: relief-restore-test.sh.j2
+    dest: /usr/local/sbin/relief-restore-test
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Déposer l'unité systemd de sauvegarde
+  ansible.builtin.template:
+    src: relief-backup.service.j2
+    dest: /etc/systemd/system/relief-backup.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Déposer le timer de sauvegarde
+  ansible.builtin.template:
+    src: relief-backup.timer.j2
+    dest: /etc/systemd/system/relief-backup.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: backup_timer
+
+- name: Recharger systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Activer et démarrer le timer
+  ansible.builtin.systemd:
+    name: relief-backup.timer
+    enabled: true
+    state: "{{ 'restarted' if backup_timer is changed else 'started' }}"
+  when: backup_secrets_ready
+
+# Vérifie la chaîne d'alerte sans attendre une panne réelle. À lancer à la
+# main : ansible-playbook playbooks/site.yml -e backup_send_test_mail=true
+- name: Envoyer un mail de test
+  ansible.builtin.shell:
+    cmd: |
+      printf 'To: %s\nFrom: %s\nSubject: %s\n\n%s\n' \
+        '{{ backup_alert_to }}' '{{ backup_alert_from }}' \
+        'Test alertes sauvegarde RELIEF' \
+        'Si ce message arrive, les alertes de sauvegarde fonctionnent.' \
+      | msmtp -t
+    executable: /bin/bash
+  changed_when: true
+  when: backup_send_test_mail | default(false) | bool
+
+- name: Afficher le timer en place
+  ansible.builtin.command:
+    cmd: systemctl list-timers relief-backup.timer --no-pager
+  register: backup_timers
+  changed_when: false
+  when: backup_secrets_ready
+
+- name: État du timer
+  ansible.builtin.debug:
+    msg: "{{ backup_timers.stdout_lines }}"
+  when: backup_secrets_ready

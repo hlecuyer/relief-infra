@@ -1,0 +1,170 @@
+---
+# Caddy, reverse proxy et seule porte d'entrée depuis Internet.
+# Podman rootful, unité quadlet, réseau hôte.
+#
+# Réseau hôte volontaire : les conteneurs applicatifs publient sur 127.0.0.1,
+# Caddy les joint en direct. Sous netavark, il faudrait un réseau partagé et
+# des règles FORWARD de plus pour rien. En réseau hôte, ufw s'applique comme
+# sur un service classique.
+#
+# La config est montée par répertoire et pas par fichier : Ansible remplace le
+# Caddyfile par un nouvel inode, un montage de fichier garderait l'ancien et le
+# reload relirait l'ancienne config.
+#
+# Ordre volontaire : nettoyer les vhosts désactivés avant d'en déployer d'autres,
+# pour qu'un Caddyfile ne référence jamais un site déjà supprimé.
+
+- name: Créer les répertoires Caddy
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ caddy_conf_dir }}"
+    - "{{ caddy_data_dir }}"
+    - "{{ caddy_config_dir }}"
+    - "{{ caddy_log_dir }}"
+    - "{{ caddy_conf_dir }}/sites"
+
+- name: Nettoyer les vhosts désactivés
+  ansible.builtin.file:
+    path: "{{ caddy_conf_dir }}/sites/{{ item.name }}"
+    state: absent
+  loop:
+    - { name: yeswiki.caddy, enabled: "{{ caddy_sites_enabled | bool }}" }
+    - { name: ghost.caddy, enabled: "{{ caddy_sites_enabled | bool }}" }
+    - { name: www.caddy, enabled: "{{ caddy_sites_enabled | bool }}" }
+    - { name: 00-test.caddy, enabled: "{{ caddy_test_enabled | bool }}" }
+    - { name: 01-test-tls.caddy, enabled: "{{ caddy_test_enabled | bool }}" }
+    - { name: 02-test-ghost.caddy, enabled: "{{ caddy_test_ghost | bool }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: not item.enabled
+  notify: Recharger Caddy
+
+- name: Déployer le Caddyfile principal
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ caddy_conf_dir }}/Caddyfile"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_config
+  notify: Recharger Caddy
+
+- name: Déployer le site YesWiki
+  ansible.builtin.template:
+    src: site-yeswiki.j2
+    dest: "{{ caddy_conf_dir }}/sites/yeswiki.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_yeswiki
+  notify: Recharger Caddy
+  when: caddy_sites_enabled | bool
+
+- name: Déployer la redirection www
+  ansible.builtin.template:
+    src: site-www.j2
+    dest: "{{ caddy_conf_dir }}/sites/www.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_www
+  notify: Recharger Caddy
+  when: caddy_sites_enabled | bool
+
+- name: Déployer le site Ghost
+  ansible.builtin.template:
+    src: site-ghost.j2
+    dest: "{{ caddy_conf_dir }}/sites/ghost.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_ghost
+  notify: Recharger Caddy
+  when: caddy_sites_enabled | bool
+
+- name: Déployer le site de test
+  ansible.builtin.template:
+    src: site-test.j2
+    dest: "{{ caddy_conf_dir }}/sites/00-test.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_test
+  notify: Recharger Caddy
+  when: caddy_test_enabled | bool
+
+- name: Déployer le site de test HTTPS
+  ansible.builtin.template:
+    src: site-test-tls.j2
+    dest: "{{ caddy_conf_dir }}/sites/01-test-tls.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_test_tls
+  notify: Recharger Caddy
+  when: caddy_test_enabled | bool
+
+- name: Déployer le site de test Ghost
+  ansible.builtin.template:
+    src: site-test-ghost.j2
+    dest: "{{ caddy_conf_dir }}/sites/02-test-ghost.caddy"
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_site_test_ghost
+  notify: Recharger Caddy
+  when: caddy_test_ghost | bool
+
+- name: Ouvrir le port du site de test
+  community.general.ufw:
+    rule: allow
+    port: "{{ caddy_test_port }}"
+    proto: tcp
+    comment: "Caddy site de test"
+  when: caddy_test_enabled | bool
+
+- name: Fermer le port du site de test
+  community.general.ufw:
+    rule: allow
+    port: "{{ caddy_test_port }}"
+    proto: tcp
+    delete: true
+  when: not caddy_test_enabled | bool
+
+- name: Tirer l'image Caddy
+  ansible.builtin.command:
+    cmd: podman pull docker.io/library/caddy:2-alpine
+  register: caddy_pull
+  changed_when: false
+  failed_when: caddy_pull.rc != 0
+
+- name: Valider la configuration Caddy
+  ansible.builtin.command:
+    cmd: >-
+      podman run --rm
+      -v {{ caddy_conf_dir }}:/etc/caddy:ro
+      docker.io/library/caddy:2-alpine
+      caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+  register: caddy_validate
+  changed_when: false
+  failed_when: caddy_validate.rc != 0
+
+- name: Déployer l'unité quadlet Caddy
+  ansible.builtin.template:
+    src: caddy.container.j2
+    dest: /etc/containers/systemd/caddy.container
+    owner: root
+    group: root
+    mode: "0644"
+  register: caddy_unite
+
+- name: Démarrer Caddy
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: "{{ 'restarted' if caddy_unite is changed else 'started' }}"
+    daemon_reload: "{{ caddy_unite is changed }}"

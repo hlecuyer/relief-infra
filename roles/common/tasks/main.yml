@@ -1,0 +1,318 @@
+---
+- name: Base système
+  block:
+    - name: Paquets de base
+      ansible.builtin.apt:
+        name:
+          - sudo
+          - ufw
+          - fail2ban
+          - unattended-upgrades
+          - apt-listchanges
+          - tzdata
+          - curl
+          - ca-certificates
+          - gnupg
+          - rsync
+          - htop
+          - vim
+          - msmtp
+          - msmtp-mta
+          - bzip2
+          - jq
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Mise à jour complète du système
+      ansible.builtin.apt:
+        upgrade: safe
+        update_cache: true
+      register: apt_upgrade
+      retries: 2
+      delay: 10
+      until: apt_upgrade is not failed
+
+    - name: Fuseau horaire
+      community.general.timezone:
+        name: "{{ timezone }}"
+
+- name: Swap
+  block:
+    - name: Créer et formater le fichier de swap
+      ansible.builtin.command:
+        cmd: >-
+          sh -c 'fallocate -l {{ swap_size_mb }}M /swapfile &&
+          chmod 600 /swapfile &&
+          mkswap /swapfile'
+        creates: /swapfile
+      register: swap_create
+
+    - name: Activer le swap maintenant
+      ansible.builtin.command: swapon /swapfile
+      register: swapon_now
+      changed_when: swapon_now.rc == 0
+      failed_when:
+        - swapon_now.rc != 0
+        - "'already active' not in (swapon_now.stderr | default(''))"
+      when: swap_create is changed
+
+    - name: Persister le swap au démarrage
+      ansible.posix.mount:
+        path: none
+        src: /swapfile
+        fstype: swap
+        opts: sw
+        state: present
+
+    - name: Réglage swappiness
+      ansible.posix.sysctl:
+        name: vm.swappiness
+        value: "{{ swap_swappiness }}"
+        state: present
+        sysctl_set: true
+        reload: true
+
+    - name: Ajuster vm.vfs_cache_pressure
+      ansible.posix.sysctl:
+        name: vm.vfs_cache_pressure
+        value: "50"
+        state: present
+        sysctl_set: true
+        reload: true
+
+    - name: Réglages réseau additionnels
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        state: present
+        sysctl_set: true
+        reload: true
+      loop: "{{ sysctl_extra | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+- name: Utilisateur d'administration
+  block:
+    - name: Créer le groupe de l'utilisateur admin
+      ansible.builtin.group:
+        name: "{{ admin_user }}"
+        state: present
+
+    - name: Créer l'utilisateur admin
+      ansible.builtin.user:
+        name: "{{ admin_user }}"
+        group: "{{ admin_user }}"
+        shell: "{{ admin_shell }}"
+        create_home: true
+        state: present
+
+    - name: Déposer les clés publiques
+      ansible.posix.authorized_key:
+        user: "{{ admin_user }}"
+        key: "{{ item }}"
+        state: present
+        exclusive: false
+      loop: "{{ admin_ssh_keys }}"
+      when: admin_ssh_keys | default([]) | length > 0
+
+    - name: Sudo sans mot de passe
+      ansible.builtin.copy:
+        content: "{{ admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        dest: "/etc/sudoers.d/90-{{ admin_user }}"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: "visudo -cf %s"
+
+    - name: Supprimer le compte par défaut de l'image OVH
+      block:
+        - name: Vérifier que le compte admin fonctionne avant de supprimer l'autre
+          ansible.builtin.command: "sudo -n -u {{ admin_user }} whoami"
+          changed_when: false
+          failed_when: false
+          register: admin_check
+
+        - name: Terminer les sessions du compte par défaut
+          ansible.builtin.command: "loginctl terminate-user {{ default_image_user }}"
+          changed_when: false
+          failed_when: false
+          when:
+            - default_image_user != admin_user
+
+        - name: Tuer les processus restants du compte par défaut
+          # userdel refuse de supprimer un compte encore utilisé ; OVH laisse
+          # traîner des sessions après la première connexion.
+          ansible.builtin.command: "pkill -u {{ default_image_user }}"
+          changed_when: false
+          failed_when: false
+          when:
+            - default_image_user != admin_user
+
+        - name: Supprimer l'utilisateur par défaut
+          ansible.builtin.user:
+            name: "{{ default_image_user }}"
+            state: absent
+            remove: true
+          when:
+            - default_image_user != admin_user
+            - admin_check.rc == 0
+
+        - name: Supprimer sa règle sudo
+          ansible.builtin.file:
+            path: "/etc/sudoers.d/90-cloud-init-users"
+            state: absent
+          when:
+            - default_image_user != admin_user
+            - admin_check.rc == 0
+
+- name: Socket SSH
+  block:
+    # Ubuntu 24.10+ et Debian 13 peuvent démarrer sshd par activation de socket :
+    # ssh.socket écoute en dur sur le 22 et le Port d'sshd_config est ignoré. Sans
+    # ce drop-in, ufw autorise le nouveau port mais rien n'y écoute : verrouillage.
+    # Debian 13 livre l'unité mais la laisse désactivée (ssh.service classique) :
+    # dans ce cas il ne faut surtout pas démarrer le socket, systemd refuse avec
+    # « Socket service ssh.service already active ». On ne touche donc au socket
+    # que s'il est réellement activé.
+    - name: Détecter l'activation par socket
+      ansible.builtin.command: systemctl is-enabled ssh.socket
+      register: ssh_socket_state
+      changed_when: false
+      failed_when: false
+
+    - name: Créer le répertoire de drop-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/ssh.socket.d
+        state: directory
+        mode: "0755"
+      when: ssh_socket_state.stdout | default('') == 'enabled'
+
+    - name: Faire écouter ssh.socket sur le port choisi
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ssh.socket.d/10-relief-port.conf
+        mode: "0644"
+        content: |
+          [Socket]
+          ListenStream=
+          ListenStream={{ ssh_port }}
+      when: ssh_socket_state.stdout | default('') == 'enabled'
+      notify: restart ssh socket
+
+    - name: Appliquer le drop-in avant de toucher au pare-feu
+      ansible.builtin.meta: flush_handlers
+      when: ssh_socket_state.stdout | default('') == 'enabled'
+
+    - name: Vérifier que le port SSH écoute vraiment
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ssh_port }}"
+        state: started
+        timeout: 30
+      when: ssh_socket_state.stdout | default('') == 'enabled'
+      delegate_to: localhost
+      become: false
+
+- name: Pare-feu
+  block:
+    - name: Politique par défaut entrante
+      community.general.ufw:
+        direction: incoming
+        policy: deny
+
+    - name: Politique par défaut sortante
+      community.general.ufw:
+        direction: outgoing
+        policy: allow
+
+    - name: Autoriser le port SSH
+      community.general.ufw:
+        rule: allow
+        port: "{{ ssh_port }}"
+        proto: tcp
+        comment: "SSH"
+
+    - name: Autoriser les ports web
+      community.general.ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+        comment: "{{ item.comment }}"
+      loop: "{{ ufw_web_ports }}"
+
+    - name: Retirer l'ancienne règle SSH sur le port 22 si le port a changé
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        delete: true
+      when: ssh_port | int != 22
+
+    - name: Activer ufw
+      community.general.ufw:
+        state: enabled
+        logging: low
+
+- name: Fail2ban
+  block:
+    - name: Configuration sshd
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/sshd.local
+        mode: "0644"
+        content: |
+          [sshd]
+          enabled = true
+          port = {{ ssh_port }}
+          backend = systemd
+          maxretry = 4
+          bantime = 1h
+          findtime = 30m
+      notify: restart fail2ban
+
+    - name: Activer et démarrer fail2ban
+      ansible.builtin.systemd:
+        name: fail2ban
+        enabled: true
+        state: started
+
+- name: Correctifs automatiques
+  block:
+    - name: Configuration unattended-upgrades
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/51relief-unattended
+        mode: "0644"
+        content: |
+          Unattended-Upgrade::Allowed-Origins {
+          {% for origin in unattended_origins %}
+              "{{ origin }}";
+          {% endfor %}
+          };
+          Unattended-Upgrade::Automatic-Reboot "true";
+          Unattended-Upgrade::Automatic-Reboot-Time "{{ unattended_reboot_time }}";
+          Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+          Unattended-Upgrade::Remove-Unused-Dependencies "true";
+      when: unattended_origins is defined
+
+    - name: Activer le service de mises à jour
+      ansible.builtin.systemd:
+        name: unattended-upgrades
+        enabled: true
+        state: started
+
+- name: Durcissement SSH (en dernier)
+  block:
+    - name: Configuration sshd
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/99-relief.conf
+        mode: "0644"
+        content: |
+          Port {{ ssh_port }}
+          PermitRootLogin {{ ssh_permit_root_login }}
+          PasswordAuthentication {{ ssh_password_authentication }}
+          KbdInteractiveAuthentication no
+          MaxAuthTries {{ ssh_max_auth_tries }}
+          ClientAliveInterval 300
+          ClientAliveCountMax 2
+          X11Forwarding no
+          AllowAgentForwarding no
+      notify: reload sshd

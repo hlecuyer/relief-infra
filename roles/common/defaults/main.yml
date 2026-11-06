@@ -1,0 +1,26 @@
+---
+admin_user: hugo
+admin_shell: /bin/bash
+admin_ssh_keys: []
+
+# Compte créé par l'image OVH via cloud-init, à supprimer une fois l'admin en place
+default_image_user: debian
+
+timezone: Europe/Paris
+
+ssh_port: 22
+ssh_permit_root_login: "no"
+ssh_password_authentication: "no"
+ssh_max_auth_tries: 3
+
+ufw_web_ports:
+  - { port: 80, proto: tcp, comment: "HTTP" }
+  - { port: 443, proto: tcp, comment: "HTTPS" }
+
+swap_size_mb: 2048
+swap_swappiness: 10
+
+# Réglages sysctl additionnels, dictionnaire clé/valeur
+sysctl_extra: {}
+
+unattended_reboot_time: "04:45"

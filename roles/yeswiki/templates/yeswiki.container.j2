@@ -1,0 +1,34 @@
+# YesWiki, site public de RELIEF. Généré par Ansible.
+#
+# Le code du site vit dans /srv/relief/yeswiki/src et est monté ici : mettre à
+# jour YesWiki consiste à remplacer ce répertoire, pas à reconstruire l'image.
+# Port publié sur la boucle locale seulement, Caddy le joint en 127.0.0.1.
+[Unit]
+Description=YesWiki (RELIEF)
+Wants=network-online.target
+After=network-online.target yeswiki-mariadb.service
+Requires=yeswiki-mariadb.service
+
+[Container]
+Image={{ yeswiki_image }}
+ContainerName=yeswiki
+Network={{ yeswiki_network }}
+Volume={{ yeswiki_src_dir }}:/var/www/html:z
+EnvironmentFile={{ yeswiki_env_dir }}/yeswiki.env
+Environment=TZ=Europe/Paris
+Environment=APACHE_SERVERNAME={{ domain }}
+PublishPort=127.0.0.1:{{ yeswiki_port }}:80
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1/ || exit 1
+HealthInterval=30s
+HealthRetries=5
+HealthStartPeriod=30s
+HealthTimeout=10s
+AutoUpdate=disabled
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+MemoryMax={{ yeswiki_memory_max }}
+
+[Install]
+WantedBy=multi-user.target

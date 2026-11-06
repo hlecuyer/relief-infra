@@ -1,0 +1,25 @@
+# Newsletter Ghost, sur son sous-domaine. Généré par Ansible.
+{{ newsletter_subdomain }} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy {{ caddy_ghost_upstream }} {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up Host {host}
+	}
+
+	log {
+		output file /var/log/caddy/ghost-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		format json
+	}
+}

@@ -1,0 +1,17 @@
+# Relais d'envoi des alertes système, déposé par Ansible.
+# Même boîte OVH que Ghost : une seule existe sur l'offre MX Plan.
+defaults
+auth           on
+tls            on
+tls_starttls   off
+tls_trust_file /etc/ssl/certs/ca-certificates.crt
+logfile        /var/log/msmtp-relief.log
+
+account        relief
+host           {{ backup_alert_smtp_host }}
+port           {{ backup_alert_smtp_port }}
+user           {{ backup_alert_smtp_user }}
+password       {{ backup_alert_smtp_password }}
+from           {{ backup_alert_smtp_user }}
+
+account default : relief

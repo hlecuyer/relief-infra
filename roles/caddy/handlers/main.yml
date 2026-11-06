@@ -1,0 +1,7 @@
+---
+# Reload sans coupure : ExecReload de l'unité appelle caddy reload dans le
+# conteneur, ce qui relit le Caddyfile sans larguer les connexions.
+- name: Recharger Caddy
+  ansible.builtin.systemd:
+    name: caddy.service
+    state: reloaded

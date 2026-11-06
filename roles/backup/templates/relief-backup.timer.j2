@@ -1,0 +1,11 @@
+[Unit]
+Description=Sauvegarde quotidienne RELIEF
+
+[Timer]
+OnCalendar=*-*-* {{ '%02d'|format(backup_hour | int) }}:15
+# Persistent : un serveur éteint à l'heure dite rattrape au démarrage.
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

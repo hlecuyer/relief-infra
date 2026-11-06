@@ -1,0 +1,34 @@
+# MariaDB pour YesWiki. Généré par Ansible.
+#
+# Base dédiée, aucun port publié : seul le conteneur YesWiki la joint par le
+# réseau podman `relief`. Collation utf8mb4_general_ci pour rester identique à
+# la base d'origine, sinon l'import du dump d'Emmanuel peut échouer sur l'index
+# des pages.
+[Unit]
+Description=MariaDB pour YesWiki (RELIEF)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image={{ yeswiki_mariadb_image }}
+ContainerName=yeswiki-mariadb
+Network={{ yeswiki_network }}
+Volume={{ yeswiki_db_dir }}:/var/lib/mysql
+EnvironmentFile={{ yeswiki_env_dir }}/yeswiki-mariadb.env
+Environment=TZ=Europe/Paris
+Exec=--character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci --max-connections=60
+HealthCmd=healthcheck.sh --connect --innodb_initialized
+HealthInterval=30s
+HealthRetries=5
+HealthStartPeriod=60s
+HealthTimeout=10s
+# Pas d'auto-update : une montée de version majeure de MariaDB casse la base.
+AutoUpdate=disabled
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+MemoryMax={{ yeswiki_mariadb_memory_max }}
+
+[Install]
+WantedBy=multi-user.target

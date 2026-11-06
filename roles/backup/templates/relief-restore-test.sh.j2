@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+#
+# Test de restauration RELIEF, déposé par Ansible.
+#
+# Ce script ne se contente pas de vérifier que les fichiers sont là : il
+# recharge les dumps dans des bases jetables et compare les volumes avec la
+# production. Une sauvegarde dont on n'a jamais rechargé la base n'est pas une
+# sauvegarde, c'est une hypothèse.
+#
+# Usage : relief-restore-test [repertoire de travail]
+# Sort en 0 si tout se recharge et si les écarts sont nuls.
+
+set -Eeuo pipefail
+umask 077
+
+ENV_FILE="${RESTIC_ENV_FILE:-{{ restic_env_file }}}"
+WORK="${1:-/var/tmp/relief-restore-$(date +%Y%m%d-%H%M%S)}"
+LOG="{{ backup_log_file }}"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [test restauration] $*" | tee -a "$LOG"; }
+
+on_error() {
+  local rc=$?
+  trap - ERR
+  log "ECHEC du test de restauration, code $rc"
+  log "les conteneurs jetables restent en place pour inspection : $(podman ps --format '{{ '{{' }}.Names{{ '}}' }}' | tr '\n' ' ')"
+  exit "$rc"
+}
+trap on_error ERR
+
+# set -a : les variables du fichier doivent être exportées, sinon restic ne
+# les voit pas et répond « please specify repository location ».
+# shellcheck disable=SC1090
+set -a
+source "$ENV_FILE"
+set +a
+
+log "restauration du dernier snapshot dans $WORK"
+mkdir -p "$WORK"
+restic restore latest --target "$WORK" 2>&1 | tee -a "$LOG"
+
+SRC="$WORK/srv/relief"
+DUMPS="$WORK{{ backup_dump_dir }}"
+
+# --- Contrôles de présence ------------------------------------------------
+for path in \
+  "$SRC/yeswiki/src/wakka.config.php" \
+  "$SRC/ghost/content" \
+  "$DUMPS"; do
+  [ -e "$path" ] || { log "manquant : $path"; false; }
+  log "présent : ${path#"$WORK"}"
+done
+
+PAGES_SRC="$(ls -1 "$DUMPS"/yeswiki-*.sql.gz | tail -1)"
+GHOST_SRC="$(ls -1 "$DUMPS"/ghost-*.sql.gz | tail -1)"
+
+# --- Rechargement dans des bases jetables ---------------------------------
+# --network none : ces conteneurs n'ont aucune raison de parler à personne.
+podman rm -f relief-test-mariadb relief-test-mysql >/dev/null 2>&1 || true
+
+podman run -d --rm --name relief-test-mariadb --network none \
+  -e MARIADB_ROOT_PASSWORD=test -e MARIADB_DATABASE=yeswiki \
+  -v "$DUMPS:/dumps:ro" docker.io/library/mariadb:11.4 >/dev/null
+podman run -d --rm --name relief-test-mysql --network none \
+  -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=ghost \
+  -v "$DUMPS:/dumps:ro" docker.io/library/mysql:8.4 >/dev/null
+
+wait_ready() {
+  local c="$1" i
+  for i in $(seq 1 60); do
+    # L'entrypoint officiel démarre un serveur temporaire pendant
+    # l'initialisation, puis le coupe : un ping réussi à ce moment-là ne dit
+    # rien. On exige trois réponses consécutives pour être sûr d'être sur le
+    # serveur définitif.
+    if podman exec "$c" sh -c 'case "$1" in
+        *mariadb*) exec mariadb -uroot -ptest -e "SELECT 1" ;;
+        *) exec mysql -uroot -ptest -e "SELECT 1" ;;
+      esac' _ "$c" >/dev/null 2>&1; then
+      consecutive=$(( ${consecutive:-0} + 1 ))
+      [ "$consecutive" -ge 3 ] && { consecutive=0; return 0; }
+    else
+      consecutive=0
+    fi
+    sleep 2
+  done
+  log "la base jetable $c n'a pas démarré"
+  return 1
+}
+
+# Recharge un dump dans une base jetable, en repartant d'une base vide à
+# chaque tentative. Une connexion refusée pendant le démarrage ne doit pas
+# faire échouer un test de restauration valide.
+import_dump() {
+  local c="$1" engine="$2" db="$3" file="$4" i
+  for i in $(seq 1 15); do
+    if podman exec "$c" sh -c "exec $engine -uroot -ptest -e 'DROP DATABASE IF EXISTS $db; CREATE DATABASE $db'" >>"$LOG" 2>&1 \
+       && gzip -dc "$file" | podman exec -i "$c" sh -c "exec $engine -uroot -ptest $db" >>"$LOG" 2>&1; then
+      return 0
+    fi
+    log "import dans $c refusé (tentative $i sur 15), nouvelle tentative dans 3 s"
+    sleep 3
+  done
+  log "import dans $c impossible, voir $LOG"
+  return 1
+}
+
+wait_ready relief-test-mariadb
+wait_ready relief-test-mysql
+
+log "rechargement du dump YesWiki"
+import_dump relief-test-mariadb mariadb yeswiki "$PAGES_SRC"
+
+log "rechargement du dump Ghost"
+import_dump relief-test-mysql mysql ghost "$GHOST_SRC"
+
+# --- Comparaison avec la production ---------------------------------------
+compare() {
+  local label="$1" live_cmd="$2" test_cmd="$3" live test
+  live="$(eval "$live_cmd")"
+  test="$(eval "$test_cmd")"
+  if [ "$live" = "$test" ]; then
+    log "$label : $test lignes, identique à la production"
+  else
+    log "$label : $test lignes restaurées contre $live en production"
+    return 1
+  fi
+}
+
+compare "pages YesWiki" \
+  "podman exec yeswiki-mariadb sh -c 'exec mariadb -uroot -p\"\$MARIADB_ROOT_PASSWORD\" -N -e \"SELECT COUNT(*) FROM yeswiki_pages\" yeswiki'" \
+  "podman exec relief-test-mariadb mariadb -uroot -ptest -N -e 'SELECT COUNT(*) FROM yeswiki_pages' yeswiki"
+
+compare "utilisateurs Ghost" \
+  "podman exec ghost-mysql sh -c 'exec mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"SELECT COUNT(*) FROM users\" ghost'" \
+  "podman exec relief-test-mysql mysql -uroot -ptest -N -e 'SELECT COUNT(*) FROM users' ghost"
+
+compare "articles Ghost" \
+  "podman exec ghost-mysql sh -c 'exec mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" -N -e \"SELECT COUNT(*) FROM posts\" ghost'" \
+  "podman exec relief-test-mysql mysql -uroot -ptest -N -e 'SELECT COUNT(*) FROM posts' ghost"
+
+podman rm -f relief-test-mariadb relief-test-mysql >/dev/null 2>&1 || true
+rm -rf "$WORK"
+
+log "test de restauration réussi"

@@ -1,0 +1,15 @@
+# --- Accès ---
+#
+# Fichier d'exemple. Copier en `hosts.yml`, qui est ignoré par git, puis
+# remplacer l'IP, l'utilisateur et le port par les valeurs réelles.
+#
+# Premier passage : connexion en root avec la clé fournie par OVH.
+# Après roles/common, basculer ansible_user sur l'utilisateur d'administration.
+all:
+  children:
+    vps:
+      hosts:
+        relief-vps:
+          ansible_host: <ip-du-vps>
+          ansible_user: <utilisateur-admin>
+          ansible_port: <port-ssh>

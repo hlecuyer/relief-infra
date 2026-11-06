@@ -1,0 +1,2 @@
+# Environnement Python du playbook (le dépôt n'installe rien en système).
+ansible-core>=2.21,<2.23

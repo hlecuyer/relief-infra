@@ -1,0 +1,30 @@
+# Caddyfile principal, généré par Ansible.
+#
+# Pas de bloc par domaine ici : chaque site vit dans sites/*.caddy, importé
+# ci-dessous. Ajouter un site = déposer un fichier, pas éditer celui-ci.
+
+{
+	email {{ caddy_acme_email }}
+	admin {{ caddy_admin_listen }}
+
+{% if caddy_acme_ca is defined and caddy_acme_ca %}
+	acme_ca {{ caddy_acme_ca }}
+{% endif %}
+
+	# En-têtes par défaut, appliqués à tous les sites
+	servers {
+		trusted_proxies static private_ranges
+	}
+
+	# Journalisation JSON, rotation par Caddy
+	log default {
+		output file /var/log/caddy/access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		format json
+		level INFO
+	}
+}
+
+import /etc/caddy/sites/*.caddy

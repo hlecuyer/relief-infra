@@ -1,0 +1,84 @@
+---
+# Variables non sensibles du VPS RELIEF
+
+# --- Identité ---
+timezone: Europe/Paris
+hostname_fqdn: vps.relief-aura.fr
+
+# --- Administration ---
+admin_user: hugo
+admin_shell: /bin/bash
+# Compte posé par l'image OVH (cloud-init), supprimé une fois hugo opérationnel
+default_image_user: debian
+# Les clés publiques autorisées ne sont pas définies ici : elles vivent dans
+# `local.yml`, même dossier, ignoré par git (modèle dans `local.example.yml`).
+# Les définir dans les deux fichiers ferait gagner main.yml, chargé après
+# local.yml par ordre alphabétique, et vider la liste sans le dire.
+
+# --- SSH ---
+# Port haut, comme recommandé par OVH (49152-65535) : le 22 reçoit ~100
+# tentatives par heure. Changer ici impose de changer ansible_port dans
+# inventory/hosts.yml au même moment.
+ssh_port: 49152
+ssh_permit_root_login: "no"
+ssh_password_authentication: "no"
+ssh_max_auth_tries: 3
+
+# --- Pare-feu (le port SSH est ajouté automatiquement) ---
+ufw_web_ports:
+  - { port: 80, proto: tcp, comment: "HTTP, redirection Caddy" }
+  - { port: 443, proto: tcp, comment: "HTTPS, Caddy" }
+  - { port: 443, proto: udp, comment: "HTTP/3 (QUIC), Caddy" }
+
+# --- Réseau ---
+# Caddy journalise un avertissement sur le buffer QUIC : 208 kiB au lieu des
+# 7 MiB voulus. Sans ce réglage, HTTP/3 fonctionne mais dégrade sous charge.
+sysctl_extra:
+  net.core.rmem_max: 7500000
+  net.core.wmem_max: 7500000
+
+# --- Swap ---
+swap_size_mb: 2048
+swap_swappiness: 10
+
+# --- Mises à jour ---
+unattended_reboot_time: "04:45"
+# Origines Debian 13 (trixie). Les entrées ESM sont propres à Ubuntu et ne
+# matchent rien ici : les laisser aurait coupé les correctifs de sécurité.
+unattended_origins:
+  - "origin=Debian,codename=${distro_codename},label=Debian"
+  - "origin=Debian,codename=${distro_codename},label=Debian-Security"
+  - "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"
+
+# --- Domaine ---
+domain: relief-aura.fr
+newsletter_subdomain: newsletter.relief-aura.fr
+letsencrypt_email: contact@relief-aura.fr
+
+# --- Applications ---
+ghost_version: "5.121.0"
+ghost_memory_max: "1500M"
+ghost_port: 2368
+yeswiki_port: 8081
+
+# --- TEMPORAIRE, accès de validation avant bascule DNS (06/11/2026) ---
+# À retirer le jour de la bascule : le site de test reprend son rôle de page
+# statique et YesWiki repointe sur https://relief-aura.fr/.
+caddy_test_target: "yeswiki"
+caddy_test_ghost: true
+ghost_url: "https://newsletter.141-94-26-140.sslip.io"
+yeswiki_public_url: "https://141-94-26-140.sslip.io/"
+
+# --- Sauvegarde ---
+restic_bucket: "relief-backup"
+restic_region: "fr-par"
+restic_endpoint: "https://s3.fr-par.scw.cloud"
+backup_hour: 2
+restic_keep_daily: 7
+restic_keep_weekly: 4
+restic_keep_monthly: 6
+backup_alert_email: contact@relief-aura.fr
+
+# --- Réseau applicatif ---
+app_data_root: /srv/relief
+caddy_root: /opt/caddy

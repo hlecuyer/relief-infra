@@ -1,0 +1,29 @@
+# Ghost en accès de test, avant bascule DNS. Généré par Ansible.
+#
+# Même principe que le site de test : sslip.io résout n'importe quel nom
+# construit sur l'IP publique, donc pas besoin de toucher au DNS de RELIEF.
+# Le certificat est en staging, le navigateur affichera un avertissement.
+#
+# Ce vhost disparaît quand caddy_test_ghost passe à false, le jour de la bascule.
+{{ caddy_test_ghost_hostname }} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy {{ caddy_ghost_upstream }} {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output file /var/log/caddy/ghost-test-access.log {
+			roll_size 10MiB
+			roll_keep 3
+		}
+		format json
+	}
+}

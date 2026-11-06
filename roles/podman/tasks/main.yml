@@ -1,0 +1,134 @@
+---
+# Services de conteneurs du VPS RELIEF.
+# Podman rootful, unités quadlet déployées par les rôles de service dans
+# /etc/containers/systemd/.
+#
+# Différences avec le rôle du homelab (workspace/homelab/atelier/roles/podman) :
+#   - aucune règle ufw pour un LAN ou un tunnel WireGuard : le VPS n'a que trois
+#     ports ouverts et aucun conteneur ne publie ailleurs que sur 127.0.0.1
+#   - pas de podman.socket : rien ne consomme l'API docker-compatible ici
+#     (pas de dozzle, pas de promtail, pas de cadvisor), et un socket exposé
+#     est une surface d'attaque gratuite
+
+- name: Installer podman et ses dépendances réseau
+  ansible.builtin.apt:
+    name:
+      - podman
+      - crun
+      - netavark
+      - aardvark-dns
+      - skopeo
+      - fuse-overlayfs
+    state: present
+    update_cache: true
+
+- name: Créer le répertoire des unités quadlet
+  ansible.builtin.file:
+    path: /etc/containers/systemd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Créer le répertoire des volumes applicatifs
+  ansible.builtin.file:
+    path: "{{ app_data_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# --- Réseau dédié ---
+# Podman crée par défaut un réseau en 10.88.0.0/16. On impose un réseau nommé
+# pour que la plage soit explicite et que les règles ufw portent sur une valeur
+# connue : la première version du rôle visait 10.89.0.0/16 alors que les
+# conteneurs sortaient en 10.88.0.0/16, donc sans autorisation (DNS et egress
+# morts, découvert au test du 28/10).
+
+- name: Créer le réseau podman dédié
+  ansible.builtin.command:
+    cmd: "podman network create --subnet {{ podman_subnet }} --gateway {{ podman_gateway }} {{ podman_network_name }}"
+    creates: "/etc/containers/networks/{{ podman_network_name }}.json"
+
+- name: Vérifier le réseau podman dédié
+  ansible.builtin.command:
+    argv:
+      - podman
+      - network
+      - inspect
+      - "{{ podman_network_name }}"
+      - --format
+      - "{{ '{{' }}.Subnets{{ '}}' }}"
+  register: podman_network_check
+  changed_when: false
+
+# --- Podman et ufw ---
+# netavark ne pose pas de règle FORWARD. Sous ufw (DEFAULT_FORWARD_POLICY=DROP),
+# le trafic des conteneurs vers l'extérieur meurt sans ces règles : les
+# conteneurs ne joignent ni le DNS, ni les dépôts, ni le SMTP de Mailgun.
+
+- name: Autoriser le DNS interne des conteneurs (aardvark)
+  community.general.ufw:
+    rule: allow
+    port: "53"
+    proto: udp
+    from: "{{ podman_subnet }}"
+    comment: podman aardvark-dns
+
+- name: Autoriser les conteneurs à sortir vers internet
+  community.general.ufw:
+    rule: allow
+    route: true
+    from: "{{ podman_subnet }}"
+    comment: podman conteneurs sortie internet
+
+- name: Interdire aux conteneurs de joindre le réseau de l'hôte
+  community.general.ufw:
+    rule: deny
+    route: true
+    from: "{{ podman_subnet }}"
+    to: "{{ podman_hote_ip }}"
+    comment: podman conteneurs vers hote
+
+- name: Interdire aux conteneurs de joindre le port SSH
+  community.general.ufw:
+    rule: deny
+    route: true
+    from: "{{ podman_subnet }}"
+    to: "0.0.0.0/0"
+    port: "{{ ssh_port }}"
+    proto: tcp
+    comment: podman conteneurs vers ssh
+
+# --- Podman auto-update ---
+# Toutes les 6 h. Ghost et YesWiki restent exclus de l'auto-update (version
+# épinglée à la main), seuls les conteneurs marqués AutoUpdate=registry
+# basculent.
+
+- name: Créer le répertoire de surcharge du timer podman auto-update
+  ansible.builtin.file:
+    path: /etc/systemd/system/podman-auto-update.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Faire passer podman auto-update toutes les 6 h
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/podman-auto-update.timer.d/override.conf
+    content: |
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ podman_auto_update_calendrier }}
+      RandomizedDelaySec=900
+    owner: root
+    group: root
+    mode: "0644"
+  register: podman_timer_override
+
+- name: Activer et démarrer le timer podman auto-update
+  ansible.builtin.systemd:
+    name: podman-auto-update.timer
+    enabled: true
+    state: "{{ 'restarted' if podman_timer_override is changed else 'started' }}"
+    daemon_reload: "{{ podman_timer_override is changed }}"

@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+#
+# Sauvegarde quotidienne RELIEF, déposée par Ansible.
+#
+#   1. dump des deux bases (cohérentes, pas des fichiers ouverts)
+#   2. restic backup vers le bucket Scaleway
+#   3. forget + prune selon la rétention
+#   4. check partiel des données
+#
+# Un échec envoie un mail et sort en code non nul : c'est ce mail qui tient
+# lieu de supervision, il ne doit jamais être avalé.
+
+set -Eeuo pipefail
+umask 077
+
+ENV_FILE="${RESTIC_ENV_FILE:-{{ restic_env_file }}}"
+DUMP_DIR="{{ backup_dump_dir }}"
+LOG="{{ backup_log_file }}"
+LOCK="{{ backup_lock_file }}"
+LOCAL_KEEP_DAYS={{ backup_local_keep_days }}
+ALERT_TO="{{ backup_alert_to }}"
+ALERT_FROM="{{ backup_alert_from }}"
+CHECK_SUBSET="{{ backup_check_read_data_subset }}"
+
+mkdir -p "$DUMP_DIR"
+touch "$LOG"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LOG"; }
+
+# msmtp lit les destinataires dans les en-têtes. Un échec d'envoi ne doit pas
+# masquer l'échec d'origine : il part au journal système et on continue.
+alert() {
+  local subject="$1" body="$2"
+  {
+    printf 'To: %s\n' "$ALERT_TO"
+    printf 'From: %s\n' "$ALERT_FROM"
+    printf 'Subject: %s\n' "$subject"
+    printf 'Date: %s\n' "$(date -R)"
+    printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n'
+    printf '%s\n' "$body"
+  } | msmtp -t 2>>"$LOG" || logger -t relief-backup "envoi du mail d'alerte impossible"
+}
+
+on_error() {
+  local rc=$?
+  trap - ERR
+  log "ECHEC : code $rc"
+  alert "ECHEC sauvegarde RELIEF $(date +%d/%m/%Y)" \
+"La sauvegarde a echoue en code $rc sur $(hostname -f).
+
+Les 40 dernieres lignes du journal :
+
+$(tail -40 "$LOG")" || true
+  exit "$rc"
+}
+trap on_error ERR
+
+# --- Verrou ---------------------------------------------------------------
+# Deux sauvegardes en parallèle sur le même dépôt restic se marchent dessus.
+# Si une instance tourne déjà, ce n'est pas une erreur : on sort en 0.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  log "une sauvegarde tourne deja, abandon sans erreur"
+  exit 0
+fi
+
+log "=== debut de la sauvegarde"
+[ -r "$ENV_FILE" ] || { log "ERREUR : $ENV_FILE illisible"; false; }
+# set -a : les variables du fichier doivent être exportées, sinon restic ne
+# les voit pas et répond « please specify repository location ».
+# shellcheck disable=SC1090
+set -a
+source "$ENV_FILE"
+set +a
+: "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY absent de $ENV_FILE}"
+mkdir -p "$RESTIC_CACHE_DIR"
+
+STAMP="$(date +%Y-%m-%d)"
+
+# --- Dumps ----------------------------------------------------------------
+dump_database() {
+  local engine="$1" container="$2" db="$3" var="$4" out="$5" bin
+  local -a args=(--single-transaction --quick --routines --events --default-character-set=utf8mb4)
+  case "$engine" in
+    mariadb) bin=mariadb-dump ;;
+    mysql)   bin=mysqldump; args+=(--set-gtid-purged=OFF) ;;
+    *) log "moteur inconnu : $engine"; return 1 ;;
+  esac
+
+  log "dump de $db depuis $container"
+  # Le mot de passe est lu dans l'environnement du conteneur, jamais passé par
+  # un fichier du serveur ni écrit dans le journal.
+  podman exec -i "$container" sh -c \
+    "exec $bin ${args[*]} -uroot -p\"\$$var\" '$db'" \
+    | gzip -9 > "$out"
+
+  gzip -t "$out"
+  # Un dump tronqué (conteneur tué, disque plein) reste un gzip valide. C'est
+  # le marqueur de fin qui dit qu'il est complet.
+  if ! gzip -dc "$out" | tail -5 | grep -q 'Dump completed'; then
+    log "dump $db incomplet : marqueur de fin absent"
+    return 1
+  fi
+  log "dump $db : $(du -h "$out" | cut -f1)"
+}
+
+{% for db in backup_databases %}
+dump_database {{ db.engine }} {{ db.container }} {{ db.database }} {{ db.env_var }} \
+  "$DUMP_DIR/{{ db.name }}-${STAMP}.sql.gz"
+{% endfor %}
+
+# --- Dépôt ----------------------------------------------------------------
+if ! restic cat config >/dev/null 2>&1; then
+  log "dépôt $RESTIC_REPOSITORY absent, initialisation"
+  restic init
+fi
+
+EXCLUDE_ARGS=()
+{% for path in backup_excludes %}
+EXCLUDE_ARGS+=(--exclude {{ path }})
+{% endfor %}
+
+log "envoi vers $RESTIC_REPOSITORY"
+restic backup \
+{% for path in backup_sources %}
+  {{ path }} \
+{% endfor %}
+  "${EXCLUDE_ARGS[@]}" \
+  --tag relief \
+  --host "$(hostname -s)" \
+  2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+# restic sort en 3 quand un fichier a disparu pendant la lecture : le snapshot
+# est écrit et utilisable. Échouer là-dessus priverait de sauvegarde pour rien.
+if [ "$rc" -eq 3 ]; then
+  log "AVERTISSEMENT : snapshot écrit, des fichiers ont changé pendant la lecture"
+elif [ "$rc" -ne 0 ]; then
+  log "restic backup a echoue en code $rc"
+  false
+fi
+
+log "rétention : {{ restic_keep_daily }} jours, {{ restic_keep_weekly }} semaines, {{ restic_keep_monthly }} mois"
+restic forget --prune \
+  --keep-daily {{ restic_keep_daily }} \
+  --keep-weekly {{ restic_keep_weekly }} \
+  --keep-monthly {{ restic_keep_monthly }} \
+  2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+if [ "$rc" -ne 0 ]; then
+  log "restic forget/prune a echoue en code $rc"
+  false
+fi
+
+log "vérification d'intégrité sur $CHECK_SUBSET des données"
+restic check --read-data-subset="$CHECK_SUBSET" 2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+if [ "$rc" -ne 0 ]; then
+  log "restic check a echoue en code $rc"
+  false
+fi
+
+# --- Nettoyage local ------------------------------------------------------
+# Les dumps restent quelques jours sur le disque pour une restauration rapide
+# sans réseau. Au-delà, ils feraient doublon avec le dépôt.
+find "$DUMP_DIR" -maxdepth 1 -name '*.sql.gz' -mtime "+$LOCAL_KEEP_DAYS" -delete
+log "dumps locaux conservés : $(find "$DUMP_DIR" -maxdepth 1 -name '*.sql.gz' | wc -l)"
+
+log "=== sauvegarde terminée"
+restic snapshots --latest 1 --compact 2>&1 | tail -3 | tee -a "$LOG"

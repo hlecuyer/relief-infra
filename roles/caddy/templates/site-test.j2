@@ -1,0 +1,6 @@
+# Site de test, toujours actif. Sert à valider que Caddy répond, que le
+# reverse proxy passe et que le HTTPS fonctionne, sans dépendre du DNS de
+# production. Répond en clair sur son IP, n'importe quel Host.
+:{{ caddy_test_port }} {
+	respond "Caddy RELIEF operationnel. Hote : {host}. Heure : {time.now}" 200
+}

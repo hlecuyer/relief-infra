@@ -1,0 +1,58 @@
+---
+# --- Image ---
+# Il n'existe PAS d'image officielle YesWiki sur Docker Hub, ghcr.io, GitLab
+# ni Quay : vérifié le 06/11/2026, tous les tirages répondent « access denied »
+# ou « manifest unknown ». La note d'architecture prévoyait une image
+# officielle épinglée : cette hypothèse est fausse et a été corrigée ici.
+#
+# Choix retenu : une image PHP/Apache maison, sans code applicatif dedans, et
+# le site monté en volume. Le code vient de la sauvegarde d'Emmanuel (4.6.7),
+# donc la restauration reproduit exactement le site d'origine, sans migration
+# de schéma. La montée de version YesWiki sera une étape séparée et décidée.
+yeswiki_php_version: "8.3"
+yeswiki_base_image: "docker.io/library/php:{{ yeswiki_php_version }}-apache"
+yeswiki_image: "localhost/relief/php-yeswiki:{{ yeswiki_php_version }}"
+yeswiki_mariadb_image: "docker.io/library/mariadb:11.4"
+
+# --- Réseau ---
+yeswiki_network: "{{ podman_network_name | default('relief') }}"
+yeswiki_db_host: "yeswiki-mariadb"
+yeswiki_port: 8081
+
+# --- Répertoires ---
+# src contient tout le site (code, custom/, files/, private/) : c'est le seul
+# répertoire à sauvegarder avec la base.
+yeswiki_root: "{{ app_data_root }}/yeswiki"
+yeswiki_src_dir: "{{ yeswiki_root }}/src"
+yeswiki_db_dir: "{{ yeswiki_root }}/db"
+yeswiki_dump_dir: "{{ yeswiki_root }}/dump"
+yeswiki_env_dir: "/etc/relief"
+yeswiki_build_dir: "{{ yeswiki_root }}/build"
+# Source locale de la restauration (sauvegarde d'Emmanuel, extraite)
+yeswiki_local_src: "{{ role_path }}/../../_import/full"
+
+# www-data dans l'image php:apache
+yeswiki_uid: 33
+yeswiki_gid: 33
+
+# --- Base ---
+yeswiki_db_name: yeswiki
+yeswiki_db_user: yeswiki
+
+# --- Ressources ---
+yeswiki_memory_max: "512M"
+yeswiki_mariadb_memory_max: "768M"
+
+# --- URL publique ---
+# Version du code réellement déployée. Le 4.7.2 vient de la mise à jour faite
+# depuis l'interface d'administration le 06/11, après la restauration en 4.6.7.
+# Cette valeur est écrite dans wakka.config.php : si elle est fausse, YesWiki
+# rejoue ses migrations au prochain chargement.
+yeswiki_release: "4.7.2"
+
+# Adresse que YesWiki considère comme la sienne (champ base_url). Pointer sur
+# un hôte de test le temps de la validation, puis revenir au domaine.
+yeswiki_public_url: "https://{{ domain }}/"
+
+# Archive locale de la sauvegarde, fabriquée une fois sur le poste de Hugo
+yeswiki_local_tarball: /tmp/relief-yeswiki-src.tar.gz

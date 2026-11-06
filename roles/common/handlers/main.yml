@@ -1,0 +1,18 @@
+---
+- name: reload sshd
+  ansible.builtin.systemd:
+    name: ssh
+    state: reloaded
+
+# Ubuntu 24.10+ : sshd est lancé par ssh.socket. Recharger le socket suffit,
+# il faut le relire pour que le drop-in de port s'applique.
+- name: restart ssh socket
+  ansible.builtin.systemd:
+    name: ssh.socket
+    daemon_reload: true
+    state: restarted
+
+- name: restart fail2ban
+  ansible.builtin.systemd:
+    name: fail2ban
+    state: restarted

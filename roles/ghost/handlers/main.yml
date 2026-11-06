@@ -1,0 +1,10 @@
+---
+- name: Redémarrer ghost-mysql
+  ansible.builtin.systemd:
+    name: ghost-mysql.service
+    state: restarted
+
+- name: Redémarrer ghost
+  ansible.builtin.systemd:
+    name: ghost.service
+    state: restarted

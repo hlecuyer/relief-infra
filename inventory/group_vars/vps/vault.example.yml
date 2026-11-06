@@ -1,0 +1,34 @@
+---
+# Secrets attendus par les rôles. Copier en `vault.yml`, chiffrer, puis remplir.
+#
+#   cp inventory/group_vars/vps/vault.example.yml inventory/group_vars/vps/vault.yml
+#   .venv/bin/ansible-vault encrypt inventory/group_vars/vps/vault.yml
+#
+# Le mot de passe du vault ne doit exister qu'au coffre partagé. Le fichier
+# `vault.yml` n'est jamais commité (voir .gitignore).
+
+# --- Compte d'administration initial (fourni par l'hébergeur) ---
+vault_root_password: "a-changer"
+
+# --- Bases de données ---
+vault_ghost_db_password: "a-changer"
+vault_ghost_db_root_password: "a-changer"
+vault_yeswiki_db_password: "a-changer"
+vault_yeswiki_db_root_password: "a-changer"
+
+# --- Messagerie transactionnelle ---
+vault_ghost_mail_password: "a-changer"
+
+# --- Envoi de masse (campagnes d'infolettre) ---
+vault_mailgun_smtp_user: "a-changer"
+vault_mailgun_smtp_password: "a-changer"
+vault_mailgun_domain: "a-changer"
+
+# --- Sauvegarde : stockage objet et chiffrement du dépôt ---
+vault_scaleway_access_key: "a-changer"
+vault_scaleway_secret_key: "a-changer"
+vault_restic_password: "a-changer"
+
+# --- Alertes système ---
+vault_smtp_alert_user: "a-changer"
+vault_smtp_alert_password: "a-changer"

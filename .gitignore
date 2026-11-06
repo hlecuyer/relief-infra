@@ -1,0 +1,19 @@
+# --- Secrets et valeurs propres à l'installation -------------------------
+.venv/
+.vault_pass
+inventory/group_vars/vps/vault.yml
+inventory/group_vars/vps/local.yml
+inventory/hosts.yml
+
+# --- Données du client, jamais publiées ----------------------------------
+_import/
+_backups/
+
+# --- Registre interne (facturation, relations client) --------------------
+ETAT.md
+
+# --- Divers --------------------------------------------------------------
+*.retry
+__pycache__/
+*.pyc
+*.log

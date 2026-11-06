@@ -1,0 +1,34 @@
+# Caddy, reverse proxy et seule porte d'entrée depuis Internet.
+# Généré par Ansible, ne pas modifier manuellement.
+#
+# Réseau hôte : les conteneurs applicatifs publient sur 127.0.0.1, Caddy les
+# joint en direct. Sous netavark il faudrait un réseau partagé et des règles
+# FORWARD de plus, pour rien.
+[Unit]
+Description=Caddy (RELIEF)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=docker.io/library/caddy:2-alpine
+AutoUpdate=registry
+ContainerName=caddy
+Network=host
+Volume={{ caddy_conf_dir }}:/etc/caddy:ro
+Volume={{ caddy_data_dir }}:/data
+Volume={{ caddy_config_dir }}:/config
+Volume={{ caddy_log_dir }}:/var/log/caddy
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:2019/config/
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=30s
+HealthTimeout=5s
+Notify=healthy
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+ExecReload=/usr/bin/podman exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+
+[Install]
+WantedBy=multi-user.target

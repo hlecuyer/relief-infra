@@ -1,0 +1,12 @@
+[Unit]
+Description=Sauvegarde restic RELIEF
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/relief-backup
+Nice={{ backup_nice }}
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec={{ backup_timeout }}

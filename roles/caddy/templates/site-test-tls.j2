@@ -1,0 +1,30 @@
+# Site de test HTTPS, toujours actif sur un serveur de test.
+#
+# Le nom vient de sslip.io : il résout n'importe quelle IP encodée dans le
+# hostname (149-56-210-110.sslip.io -> 149.56.210.110), sans toucher au DNS de
+# production. Cela permet de valider la chaîne ACME de bout en bout, en
+# staging, avant la bascule réelle.
+#
+# Ce site disparaît quand caddy_test_enabled passe à false, la veille de la
+# bascule DNS.
+{{ caddy_test_hostname }} {
+	encode zstd gzip
+{% if caddy_test_target | default('static') == 'yeswiki' %}
+
+	reverse_proxy {{ caddy_yeswiki_upstream }} {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+{% else %}
+
+	respond "HTTPS OK. Hote : {host}. ACME : {{ 'staging' if 'staging' in caddy_acme_ca else 'production' }}" 200
+{% endif %}
+
+	log {
+		output file /var/log/caddy/test-access.log {
+			roll_size 10MiB
+			roll_keep 3
+		}
+		format json
+	}
+}

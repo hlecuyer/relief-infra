@@ -1,0 +1,47 @@
+# Ghost, la newsletter et le blog de RELIEF. Généré par Ansible.
+#
+# Deux conteneurs sur le réseau podman `relief`. Ghost publie sur la boucle
+# locale seulement : Caddy, en réseau hôte, le joint par 127.0.0.1.
+#
+# Version épinglée, AutoUpdate désactivé : une montée de version de Ghost sur
+# une base de 18 000 abonnés se prépare, elle ne s'improvise pas.
+[Unit]
+Description=Ghost (RELIEF)
+Wants=network-online.target
+After=network-online.target ghost-mysql.service
+Requires=ghost-mysql.service
+
+[Container]
+Image={{ ghost_image }}
+ContainerName=ghost
+Network={{ ghost_network }}
+Volume={{ ghost_content_dir }}:/var/lib/ghost/content
+EnvironmentFile={{ ghost_env_dir }}/ghost.env
+Environment=TZ=Europe/Paris
+PublishPort=127.0.0.1:{{ ghost_port }}:2368
+# Ghost force le HTTPS : derrière Caddy il reçoit X-Forwarded-Proto https et
+# répond 200, sans cet en-tête il renvoie 301 vers l'URL publique.
+#
+# Le script vit dans le volume : podman exécute HealthCmd via /bin/sh -c, et des
+# guillemets imbriqués y cassaient la commande (28/10). Node et pas wget :
+# l'image Ghost ne contient pas wget.
+Environment=GHOST_PORT={{ ghost_port }}
+Environment=GHOST_PUBLIC_HOST={{ newsletter_subdomain }}
+HealthCmd=node /var/lib/ghost/content/data/healthcheck.js
+HealthInterval=30s
+HealthRetries=5
+HealthStartPeriod=60s
+HealthTimeout=10s
+# Mise à jour manuelle uniquement, via deploy.yml, avec dump préalable
+AutoUpdate=disabled
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+# Garde-fou mémoire : Ghost redimensionne des images en boucle quand il manque
+# de RAM. Mieux vaut qu'il soit tué et redémarré que de faire tomber MySQL.
+MemoryMax={{ ghost_memory_max }}
+MemoryHigh={{ ghost_memory_reservation }}
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,48 @@
+---
+# --- Image et version ---
+# Ghost épinglé sur une mineure précise. Jamais latest : un saut de majeur sur
+# une base de données ne se défait pas. Mise à jour via deploy.yml, avec dump
+# préalable et lecture des notes de version.
+ghost_version: "5.121.0"
+ghost_image: "docker.io/library/ghost:{{ ghost_version }}"
+ghost_mysql_image: "docker.io/library/mysql:8.4"
+
+# --- Réseau ---
+# Ghost et MySQL sur le réseau dédié, MySQL n'écoute que là.
+ghost_network: "{{ podman_network_name }}"
+ghost_db_host: "ghost-mysql"
+ghost_port: 2368
+
+# --- Volume ---
+ghost_content_dir: "{{ app_data_root }}/ghost/content"
+ghost_mysql_dir: "{{ app_data_root }}/ghost/mysql"
+ghost_env_dir: "/etc/relief"
+# Script de healthcheck, dans le volume pour être visible du conteneur
+ghost_healthcheck_path: "{{ ghost_content_dir }}/data/healthcheck.js"
+
+# UID attendus dans les images officielles : ghost tourne en 1000, mysql en 999
+ghost_uid: 1000
+ghost_mysql_uid: 999
+
+# --- Base ---
+ghost_db_name: ghost
+ghost_db_user: ghost
+
+# --- Ressources ---
+# 1500 Mo : au-delà, Ghost redimensionne des images en boucle et il vaut mieux
+# qu'il soit tué et redémarré que de faire tomber MySQL.
+ghost_memory_max: "1500M"
+ghost_memory_reservation: "600M"
+ghost_mysql_memory_max: "800M"
+
+# --- SMTP sortant (mails transactionnels) ---
+# OVH, pas Mailgun : les confirmations et réinitialisations passent par la boîte
+# du domaine. Les campagnes vers les 18 000 abonnés resteront par Mailgun, OVH
+# ne tenant pas la charge. Renommage de postmaster@ en ghost@ refusé par OVH.
+ghost_mail_host: "ssl0.ovh.net"
+ghost_mail_port: 465
+ghost_mail_user: "postmaster@relief-aura.fr"
+ghost_mail_from: "RELIEF <postmaster@relief-aura.fr>"
+
+# --- URL publique ---
+ghost_url: "https://{{ newsletter_subdomain }}"

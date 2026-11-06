@@ -1,0 +1,4 @@
+# www redirige vers l'apex, comme décidé dans la note d'architecture.
+www.{{ domain }} {
+	redir https://{{ domain }}{uri} permanent
+}

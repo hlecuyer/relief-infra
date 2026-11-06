@@ -1,0 +1,208 @@
+---
+# YesWiki + MariaDB, restauration du site d'Emmanuel (sauvegarde du 16/10).
+#
+# Ce rôle ne construit pas d'image applicative : il n'existe pas d'image
+# officielle YesWiki (vérifié le 06/11/2026). L'image ne contient que PHP et
+# ses extensions, le code du site est monté depuis /srv/relief/yeswiki/src.
+# Conséquence utile : mettre à jour YesWiki = remplacer ce répertoire.
+#
+# La version restaurée est la 4.6.7, celle du site d'origine. Monter en 4.7.0
+# déclencherait une migration de schéma le jour de la remise en ligne : ce sera
+# une décision séparée, avec un dump préalable.
+
+- name: Créer les répertoires YesWiki
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ yeswiki_root }}", owner: root, group: root, mode: "0755" }
+    - { path: "{{ yeswiki_src_dir }}", owner: "{{ yeswiki_uid }}", group: "{{ yeswiki_gid }}", mode: "0755" }
+    - { path: "{{ yeswiki_db_dir }}", owner: "999", group: "999", mode: "0750" }
+    - { path: "{{ yeswiki_dump_dir }}", owner: root, group: root, mode: "0750" }
+    - { path: "{{ yeswiki_build_dir }}", owner: root, group: root, mode: "0750" }
+    - { path: "{{ yeswiki_env_dir }}", owner: root, group: root, mode: "0750" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Écrire les fichiers d'environnement
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0600"
+    content: "{{ item.content }}"
+  loop:
+    - dest: "{{ yeswiki_env_dir }}/yeswiki-mariadb.env"
+      content: |
+        MARIADB_ROOT_PASSWORD={{ vault_yeswiki_db_root_password }}
+        MARIADB_DATABASE={{ yeswiki_db_name }}
+        MARIADB_USER={{ yeswiki_db_user }}
+        MARIADB_PASSWORD={{ vault_yeswiki_db_password }}
+    - dest: "{{ yeswiki_env_dir }}/yeswiki.env"
+      content: |
+        YESWIKI_DB_HOST={{ yeswiki_db_host }}
+        YESWIKI_DB_NAME={{ yeswiki_db_name }}
+        YESWIKI_DB_USER={{ yeswiki_db_user }}
+        YESWIKI_DB_PASSWORD={{ vault_yeswiki_db_password }}
+  no_log: true
+
+- name: Vérifier si le site restauré est déjà en place
+  ansible.builtin.stat:
+    path: "{{ yeswiki_src_dir }}/wakka.php"
+  register: yeswiki_src_present
+
+- name: Empaqueter la sauvegarde d'Emmanuel (une seule fois)
+  ansible.builtin.command:
+    cmd: >
+      tar czf {{ yeswiki_local_tarball }}
+      --exclude=wakka.config.php --exclude=./cache/* --exclude=./private/backups/*
+      -C {{ yeswiki_local_src }} .
+    creates: "{{ yeswiki_local_tarball }}"
+  delegate_to: localhost
+  become: false
+  when: not yeswiki_src_present.stat.exists
+
+- name: Copier l'archive du site sur le serveur
+  ansible.builtin.copy:
+    src: "{{ yeswiki_local_tarball }}"
+    dest: "{{ yeswiki_dump_dir }}/site.tar.gz"
+    mode: "0640"
+  when: not yeswiki_src_present.stat.exists
+
+- name: Décompresser le site
+  # pas le module unarchive : il n'arrive pas à identifier l'archive et part
+  # sur xz ou bzip2. tar direct, puis on rend le répertoire à www-data.
+  ansible.builtin.command:
+    cmd: "tar xzf {{ yeswiki_dump_dir }}/site.tar.gz -C {{ yeswiki_src_dir }}"
+    creates: "{{ yeswiki_src_dir }}/wakka.php"
+
+- name: Rendre le site au compte web
+  ansible.builtin.file:
+    path: "{{ yeswiki_src_dir }}"
+    state: directory
+    owner: "{{ yeswiki_uid }}"
+    group: "{{ yeswiki_gid }}"
+    recurse: true
+
+# Le fichier wakka.config.php appartient à l'application, pas à Ansible : les
+# migrations et l'interface d'administration y écrivent (version, clés ajoutées
+# par les mises à jour, cf. activitypub_profiles le 06/11). On ne le crée que
+# s'il manque, sinon on l'écrase et on casse l'état de l'application.
+- name: Écrire la configuration YesWiki si elle manque
+  ansible.builtin.template:
+    src: wakka.config.php.j2
+    dest: "{{ yeswiki_src_dir }}/wakka.config.php"
+    owner: "{{ yeswiki_uid }}"
+    group: "{{ yeswiki_gid }}"
+    mode: "0640"
+    force: false
+
+- name: Corriger les droits des répertoires où YesWiki écrit
+  ansible.builtin.file:
+    path: "{{ yeswiki_src_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ yeswiki_uid }}"
+    group: "{{ yeswiki_gid }}"
+    recurse: true
+  loop:
+    - custom
+    - files
+    - private
+
+- name: Construire l'image PHP/YesWiki si absente
+  ansible.builtin.command:
+    cmd: "podman image exists {{ yeswiki_image }}"
+  register: yeswiki_image_exists
+  changed_when: false
+  failed_when: false
+
+- name: Copier le Dockerfile
+  ansible.builtin.copy:
+    src: Dockerfile
+    dest: "{{ yeswiki_build_dir }}/Dockerfile"
+    mode: "0644"
+  register: yeswiki_dockerfile
+
+- name: Construire l'image
+  ansible.builtin.command:
+    # --network host : le réseau podman par défaut (10.88.0.0/16) n'est pas
+    # autorisé par ufw, donc pas de DNS dans le build. Déjà rencontré le 28/10.
+    cmd: "podman build --network host -t {{ yeswiki_image }} {{ yeswiki_build_dir }}"
+  when: yeswiki_image_exists.rc != 0 or yeswiki_dockerfile is changed
+
+- name: Déployer les quadlets
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "/etc/containers/systemd/{{ item | regex_replace('\\.j2$', '') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - yeswiki-mariadb.container.j2
+    - yeswiki.container.j2
+  register: yeswiki_units
+
+- name: Recharger systemd après changement d'unité
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: yeswiki_units is changed
+
+- name: Démarrer MariaDB
+  ansible.builtin.systemd:
+    name: yeswiki-mariadb.service
+    state: "{{ 'restarted' if yeswiki_units is changed else 'started' }}"
+
+- name: Attendre que MariaDB accepte les connexions
+  ansible.builtin.command:
+    cmd: podman exec yeswiki-mariadb healthcheck.sh --connect --innodb_initialized
+  register: yeswiki_mariadb_ready
+  changed_when: false
+  retries: 40
+  delay: 3
+  until: yeswiki_mariadb_ready.rc == 0
+
+- name: Compter les tables présentes
+  ansible.builtin.command:
+    cmd: >-
+      podman exec yeswiki-mariadb sh -c
+      'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -e
+      "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=\"{{ yeswiki_db_name }}\""'
+  register: yeswiki_table_count
+  changed_when: false
+
+- name: Copier le dump de la base
+  ansible.builtin.copy:
+    src: "{{ yeswiki_local_src }}/private/backups/content.sql"
+    dest: "{{ yeswiki_dump_dir }}/content.sql"
+    mode: "0640"
+  when: yeswiki_table_count.stdout | trim == "0"
+
+- name: Importer le dump
+  ansible.builtin.shell:
+    cmd: >-
+      podman exec -i yeswiki-mariadb sh -c
+      'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" "{{ yeswiki_db_name }}"'
+      < {{ yeswiki_dump_dir }}/content.sql
+  when: yeswiki_table_count.stdout | trim == "0"
+
+- name: Démarrer YesWiki
+  ansible.builtin.systemd:
+    name: yeswiki.service
+    state: "{{ 'restarted' if yeswiki_units is changed else 'started' }}"
+
+- name: Attendre que YesWiki réponde
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ yeswiki_port }}/"
+    headers:
+      Host: "{{ domain }}"
+      X-Forwarded-Proto: https
+    status_code: [200, 301, 302]
+    timeout: 15
+    follow_redirects: none
+  register: yeswiki_probe
+  retries: 30
+  delay: 5
+  until: yeswiki_probe.status in [200, 301, 302]

@@ -1,0 +1,39 @@
+---
+# Répertoires, alignés sur l'atelier pour que la reprise soit immédiate
+caddy_conf_dir: /opt/caddy/etc
+caddy_data_dir: /opt/caddy/data
+caddy_config_dir: /opt/caddy/config
+caddy_log_dir: /opt/caddy/logs
+
+# ACME. Sur un serveur de test dont le DNS ne pointe pas encore ici, laisser
+# staging : les échecs de validation ne consomment pas le quota de production
+# (5 certificats par domaine et par semaine, sinon on est bloqué une semaine).
+# Passer à production la veille de la bascule DNS.
+caddy_acme_ca: "https://acme-staging-v02.api.letsencrypt.org/directory"
+caddy_acme_email: "{{ letsencrypt_email }}"
+
+# Sites réels activés ? false sur un serveur de test : seul le site de test
+# ci-dessous est déployé, aucun vhost sur relief-aura.fr. Passer à true la
+# veille de la bascule DNS, avec caddy_acme_ca en production.
+caddy_sites_enabled: false
+
+# Site de test, toujours actif : permet de valider HTTPS et le reverse proxy
+# sans toucher au DNS de production. Répond sur son IP, sans nom de domaine.
+caddy_test_enabled: true
+caddy_test_port: 8080
+# Nom de test pour la chaîne ACME, résolu par sslip.io depuis l'IP publique du
+# serveur : 149.56.210.110 devient 149-56-210-110.sslip.io. Aucun enregistrement
+# DNS à créer.
+caddy_test_hostname: "{{ ansible_host | replace('.', '-') }}.sslip.io"
+
+# Accès de test pour Ghost, sur un sous-domaine du nom sslip. Utile pour créer
+# le compte propriétaire et configurer Mailgun avant la bascule DNS.
+caddy_test_ghost: false
+caddy_test_ghost_hostname: "newsletter.{{ caddy_test_hostname }}"
+
+# Adresse d'écoute de l'API d'admin, jamais publique
+caddy_admin_listen: "127.0.0.1:2019"
+
+# Ports internes des applications, publiés sur la boucle locale seulement
+caddy_ghost_upstream: "127.0.0.1:{{ ghost_port }}"
+caddy_yeswiki_upstream: "127.0.0.1:{{ yeswiki_port }}"

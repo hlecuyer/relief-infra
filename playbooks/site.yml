@@ -1,0 +1,24 @@
+---
+# Provisionnement complet du VPS RELIEF
+#
+#   1. common   : utilisateur, SSH, ufw, fail2ban, swap, correctifs auto
+#   2. podman   : podman, crun, netavark, timer auto-update
+#   3. caddy    : quadlet + Caddyfile
+#   4. ghost    : quadlet ghost + mysql
+#   5. yeswiki  : quadlet yeswiki + mariadb
+#   6. backup   : restic vers Scaleway
+#
+# Premier passage : ansible_user=root dans l'inventory.
+# Après common, passer ansible_user=hugo et relancer.
+
+- name: VPS RELIEF
+  hosts: vps
+  become: true
+
+  roles:
+    - common
+    - podman
+    - caddy
+    - ghost
+    - yeswiki
+    - backup

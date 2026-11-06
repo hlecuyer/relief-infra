@@ -1,0 +1,15 @@
+---
+# Réseau podman dédié. Podman crée par défaut un réseau en 10.88.0.0/16 : on
+# impose un réseau nommé pour que la plage soit explicite et que les règles ufw
+# portent sur une valeur connue. Tous les conteneurs applicatifs déclarent
+# Network={{ podman_network_name }} dans leur quadlet.
+podman_network_name: relief
+podman_subnet: 10.89.0.0/16
+podman_gateway: 10.89.0.1
+
+# IP du VPS côté interface publique, var_route des règles de confinement.
+podman_hote_ip: "{{ ansible_host }}/32"
+
+# Calendrier de podman auto-update : 00:00, 06:00, 12:00, 18:00 (± 15 min).
+# Le passage de minuit précède le backup de 02:00.
+podman_auto_update_calendrier: "00/6:00"

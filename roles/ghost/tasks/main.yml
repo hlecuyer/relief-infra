@@ -1,0 +1,147 @@
+---
+# MySQL 8 dans son propre conteneur, Ghost dans le sien, tous deux sur le
+# réseau podman `relief`.
+#
+# Pourquoi MySQL et pas MariaDB : Ghost impose MySQL 8 côté production. C'est
+# la contrainte qui a fait tomber YunoHost au moment de l'arbitrage
+# d'architecture : MariaDB 10.11 n'est pas compatible avec le schéma attendu.
+#
+# Pourquoi deux conteneurs et pas un seul : redémarrer Ghost ne doit pas
+# toucher la base, et inversement. MemoryMax de Ghost le protège d'un
+# redimensionnement d'images en boucle sur 18 000 abonnés.
+#
+# Version de Ghost épinglée : jamais latest, jamais de saut de majeur
+# automatique sur une base de données. Les mises à jour passent par deploy.yml.
+#
+# Installation from scratch : Ghost crée son schéma au premier démarrage.
+# Aucune migration à jouer, aucun dump à importer.
+
+- name: Créer les répertoires Ghost
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ ghost_content_dir }}", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/images", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/themes", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/files", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/apps", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/logs", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_content_dir }}/data", owner: "{{ ghost_uid }}", mode: "0755" }
+    - { path: "{{ ghost_mysql_dir }}", owner: "{{ ghost_mysql_uid }}", mode: "0750" }
+    - { path: "{{ ghost_env_dir }}", owner: "root", mode: "0750" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Créer le fichier d'environnement de la base
+  ansible.builtin.copy:
+    dest: "{{ ghost_env_dir }}/ghost-mysql.env"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      MYSQL_ROOT_PASSWORD={{ vault_ghost_db_root_password }}
+      MYSQL_DATABASE={{ ghost_db_name }}
+      MYSQL_USER={{ ghost_db_user }}
+      MYSQL_PASSWORD={{ vault_ghost_db_password }}
+  no_log: true
+  register: ghost_mysql_env
+
+- name: Créer le fichier d'environnement de Ghost
+  ansible.builtin.copy:
+    dest: "{{ ghost_env_dir }}/ghost.env"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      url={{ ghost_url }}
+      NODE_ENV=production
+      server__port={{ ghost_port }}
+      server__host=0.0.0.0
+      database__client=mysql
+      database__connection__host={{ ghost_db_host }}
+      database__connection__port=3306
+      database__connection__user={{ ghost_db_user }}
+      database__connection__password={{ vault_ghost_db_password }}
+      database__connection__database={{ ghost_db_name }}
+      privacy__useTinfoil=false
+      logging__transports=["stdout"]
+      mail__transport=SMTP
+      mail__options__host={{ ghost_mail_host }}
+      mail__options__port={{ ghost_mail_port }}
+      mail__options__secure=true
+      mail__options__auth__user={{ ghost_mail_user }}
+      mail__options__auth__pass={{ vault_ghost_mail_password }}
+      mail__from={{ ghost_mail_from }}
+  no_log: true
+  register: ghost_env
+
+- name: Déployer le script de healthcheck
+  ansible.builtin.copy:
+    src: healthcheck.js
+    dest: "{{ ghost_healthcheck_path }}"
+    owner: "{{ ghost_uid }}"
+    group: "{{ ghost_uid }}"
+    mode: "0644"
+  register: ghost_healthcheck
+
+- name: Déployer le quadlet MySQL Ghost
+  ansible.builtin.template:
+    src: ghost-mysql.container.j2
+    dest: /etc/containers/systemd/ghost-mysql.container
+    owner: root
+    group: root
+    mode: "0644"
+  register: ghost_mysql_unit
+
+- name: Déployer le quadlet Ghost
+  ansible.builtin.template:
+    src: ghost.container.j2
+    dest: /etc/containers/systemd/ghost.container
+    owner: root
+    group: root
+    mode: "0644"
+  register: ghost_unit
+
+- name: Recharger systemd après changement d'unité
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: ghost_mysql_unit is changed or ghost_unit is changed
+
+- name: Démarrer MySQL Ghost
+  ansible.builtin.systemd:
+    name: ghost-mysql.service
+    state: "{{ 'restarted' if ghost_mysql_unit is changed else 'started' }}"
+
+- name: Attendre que MySQL accepte les connexions
+  ansible.builtin.command:
+    cmd: podman exec ghost-mysql mysqladmin ping -h 127.0.0.1 --silent
+  register: ghost_mysql_ping
+  changed_when: false
+  retries: 40
+  delay: 3
+  until: ghost_mysql_ping.rc == 0
+
+- name: Démarrer Ghost
+  ansible.builtin.systemd:
+    name: ghost.service
+    # l'environnement compte autant que l'unité : changer l'URL sans redémarrer
+    # laisse Ghost répondre sur l'ancienne adresse
+    state: "{{ 'restarted' if (ghost_unit is changed or ghost_env is changed) else 'started' }}"
+
+- name: Attendre que Ghost réponde
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ ghost_port }}/"
+    headers:
+      X-Forwarded-Proto: https
+      Host: "{{ newsletter_subdomain }}"
+    status_code: [200]
+    timeout: 10
+    follow_redirects: none
+  register: ghost_probe
+  retries: 40
+  delay: 5
+  until: ghost_probe.status == 200

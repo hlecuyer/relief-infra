@@ -1,0 +1,12 @@
+---
+# Valeurs propres à l'installation, ignorées par git.
+#
+# Copier en `local.yml` (même dossier), puis y mettre les clés publiques
+# autorisées sur le serveur. Ansible charge automatiquement tous les fichiers
+# de group_vars/vps/ : inutile de les inclure ailleurs.
+#
+#   cp inventory/group_vars/vps/local.example.yml inventory/group_vars/vps/local.yml
+
+admin_ssh_keys: []
+#  - "ssh-ed25519 AAAA... personne@poste"
+#  - "ssh-ed25519 AAAA... relief-breakglass@2026"   # secours, privée au coffre

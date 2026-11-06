@@ -1,0 +1,57 @@
+---
+# Sauvegarde restic vers Scaleway Object Storage.
+#
+# Principe : on sauvegarde des DUMPS SQL, pas les fichiers de base de données.
+# Copier des fichiers InnoDB ou Aria ouverts produit une sauvegarde qui ne
+# redémarre pas. Le dump est cohérent, compressé, et relisible par n'importe
+# quel mariadb ou mysql.
+
+restic_env_file: /etc/relief/restic.env
+restic_cache_dir: /var/cache/restic
+
+# Le dépôt est construit à partir des variables de group_vars (bucket, région,
+# endpoint). Les clés Scaleway et le mot de passe restic viennent du vault.
+restic_repository: "s3:{{ restic_endpoint }}/{{ restic_bucket }}"
+
+backup_root: /var/backups/relief
+backup_dump_dir: "{{ backup_root }}/dumps"
+backup_log_file: /var/log/relief-backup.log
+backup_lock_file: /run/relief-backup.lock
+
+# Sources : données applicatives et dumps. /srv/relief/backup contient les
+# archives manuelles d'avant migration (600 Mo), elles n'ont rien à faire dans
+# un snapshot quotidien.
+backup_sources:
+  - /srv/relief
+  - "{{ backup_dump_dir }}"
+backup_excludes:
+  - /srv/relief/backup
+
+# Bases à dumper. Le mot de passe est lu dans l'environnement du conteneur,
+# il n'est jamais écrit dans un fichier du serveur.
+backup_databases:
+  - name: yeswiki
+    engine: mariadb
+    container: yeswiki-mariadb
+    database: yeswiki
+    env_var: MARIADB_ROOT_PASSWORD
+  - name: ghost
+    engine: mysql
+    container: ghost-mysql
+    database: ghost
+    env_var: MYSQL_ROOT_PASSWORD
+
+backup_local_keep_days: 3
+backup_check_read_data_subset: "1/20"
+
+backup_nice: 10
+backup_timeout: 4h
+
+# Alertes par msmtp, sur la boîte OVH déjà en place. Le mot de passe est celui
+# de postmaster@relief-aura.fr, le seul compte SMTP disponible.
+backup_alert_from: "RELIEF sauvegarde <postmaster@relief-aura.fr>"
+backup_alert_to: "{{ backup_alert_email }}"
+backup_alert_smtp_host: ssl0.ovh.net
+backup_alert_smtp_port: 465
+backup_alert_smtp_user: postmaster@relief-aura.fr
+backup_alert_smtp_password: "{{ vault_ghost_mail_password }}"
