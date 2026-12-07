@@ -20,9 +20,8 @@ vault_yeswiki_db_root_password: "a-changer"
 vault_ghost_mail_password: "a-changer"
 
 # --- Envoi de masse (campagnes d'infolettre) ---
-vault_mailgun_smtp_user: "a-changer"
-vault_mailgun_smtp_password: "a-changer"
-vault_mailgun_domain: "a-changer"
+# Une seule clé API suffit : Ghost passe par l'API Mailgun, pas par le SMTP.
+vault_mailgun_api_key: "a-changer"
 
 # --- Sauvegarde : stockage objet et chiffrement du dépôt ---
 vault_scaleway_access_key: "a-changer"

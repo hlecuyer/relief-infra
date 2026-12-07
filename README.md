@@ -30,11 +30,11 @@ python3 -m venv .venv
 cp inventory/hosts.example.yml inventory/hosts.yml
 
 # clés publiques autorisées : les vraies vivent dans local.yml, ignoré par git
-cp inventory/group_vars/vps/local.example.yml inventory/group_vars/vps/local.yml
+cp inventory/examples/local.example.yml inventory/group_vars/vps/local.yml
 # puis éditer local.yml
 
 # secrets : copier l'exemple et chiffrer
-cp inventory/group_vars/vps/vault.example.yml inventory/group_vars/vps/vault.yml
+cp inventory/examples/vault.example.yml inventory/group_vars/vps/vault.yml
 .venv/bin/ansible-vault encrypt inventory/group_vars/vps/vault.yml
 
 # mot de passe du vault : à récupérer au coffre, jamais commité.
@@ -60,10 +60,11 @@ machine récupérable.
 ├── ansible.cfg
 ├── inventory/
 │   ├── hosts.example.yml          # IP, utilisateur, port
+│   ├── examples/
+│   │   ├── local.example.yml      # clés SSH autorisées (copie locale ignorée)
+│   │   └── vault.example.yml      # liste des secrets attendus
 │   └── group_vars/vps/
 │       ├── main.yml               # variables non sensibles
-│       ├── local.example.yml      # clés SSH autorisées (copie locale ignorée)
-│       ├── vault.example.yml      # liste des secrets attendus
 │       └── vault.yml              # chiffré, jamais commité
 ├── playbooks/site.yml
 ├── roles/{common,podman,caddy,ghost,yeswiki,backup}/
