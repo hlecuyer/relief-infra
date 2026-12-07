@@ -44,5 +44,11 @@ ghost_mail_port: 465
 ghost_mail_user: "postmaster@relief-aura.fr"
 ghost_mail_from: "RELIEF <postmaster@relief-aura.fr>"
 
+# --- Campagnes (Mailgun, compte TiBillet de Jonas) ---
+# Domaine d'envoi dédié : la racine garde ses MX OVH pour la messagerie, seul
+# le sous-domaine sert aux envois en masse. La clé API est dans le vault.
+mailgun_domain: "facteur.relief-aura.fr"
+mailgun_base_url: "https://api.eu.mailgun.net/v3"
+
 # --- URL publique ---
 ghost_url: "https://{{ newsletter_subdomain }}"

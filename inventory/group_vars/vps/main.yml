@@ -61,13 +61,15 @@ ghost_memory_max: "1500M"
 ghost_port: 2368
 yeswiki_port: 8081
 
-# --- TEMPORAIRE, accès de validation avant bascule DNS (06/11/2026) ---
-# À retirer le jour de la bascule : le site de test reprend son rôle de page
-# statique et YesWiki repointe sur https://relief-aura.fr/.
-caddy_test_target: "yeswiki"
-caddy_test_ghost: true
-ghost_url: "https://newsletter.141-94-26-140.sslip.io"
-yeswiki_public_url: "https://141-94-26-140.sslip.io/"
+# --- Bascule DNS du 25/11/2026 ---
+# Le DNS pointe sur le VPS (apex, www, newsletter). Caddy sort du mode test :
+# certificats de production sur les noms publics, vhosts réels activés.
+# Le site de test sslip.io et les variables TEMPORAIRE sont retirés ; Ghost et
+# YesWiki reprennent leurs valeurs par défaut (newsletter.relief-aura.fr,
+# https://relief-aura.fr/).
+caddy_sites_enabled: true
+caddy_acme_ca: "https://acme-v02.api.letsencrypt.org/directory"
+caddy_test_enabled: false
 
 # --- Sauvegarde ---
 restic_bucket: "relief-backup"

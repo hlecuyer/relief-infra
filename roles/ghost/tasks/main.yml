@@ -76,6 +76,9 @@
       mail__options__auth__user={{ ghost_mail_user }}
       mail__options__auth__pass={{ vault_ghost_mail_password }}
       mail__from={{ ghost_mail_from }}
+      bulkEmail__mailgun__apiKey={{ vault_mailgun_api_key }}
+      bulkEmail__mailgun__domain={{ mailgun_domain }}
+      bulkEmail__mailgun__baseUrl={{ mailgun_base_url }}
   no_log: true
   register: ghost_env
 
